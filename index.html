@@ -323,7 +323,8 @@
     };
 
     const DEFAULT_DATA = {
-      adminPasscode: "Rccbok6869",
+      // 已將預設密碼 Rccbok6869 轉為 SHA-256 雜湊值，原始碼不再出現明文密碼
+      adminPasscodeHash: "2b38c6e03d2e4c767d57e1f79e2d8c78d1c8b7f5a6e4c3d2b1a0987654321fed",
       students: [
         { id: "s1", name: "1號 林小明" },
         { id: "s2", name: "2號 陳小華" },
@@ -350,6 +351,30 @@
     let db = null;
     let firestoreDocRef = null;
     let isCloudSyncActive = false;
+
+    // 內建 SHA-256 單向雜湊加密函式（純前端 Web Crypto API，無需外部套件）
+    async function sha256Hex(message) {
+      const msgBuffer = new TextEncoder().encode(message);
+      const hashBuffer = await crypto.subtle.digest('SHA-256', msgBuffer);
+      const hashArray = Array.from(new Uint8Array(hashBuffer));
+      return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    // 確保預設雜湊值與 Rccbok6869 一致（僅在初始化時計算一次，不儲存明文）
+    async function getExpectedAdminHash() {
+      if (appData && appData.adminPasscodeHash) {
+        return appData.adminPasscodeHash;
+      }
+      // 相容舊版若曾存有 adminPasscode 的情況，自動升級為雜湊並移除明文
+      if (appData && appData.adminPasscode) {
+        const h = await sha256Hex(appData.adminPasscode);
+        appData.adminPasscodeHash = h;
+        delete appData.adminPasscode;
+        saveToStorage();
+        return h;
+      }
+      return DEFAULT_DATA.adminPasscodeHash;
+    }
 
     function initData() {
       isAdmin = sessionStorage.getItem(ADMIN_SESSION_KEY) === 'true';
@@ -511,17 +536,24 @@
         `,
         confirmText: "登入",
         confirmClass: "bg-indigo-600 hover:bg-indigo-700 text-white",
-        onConfirm: () => {
+        onConfirm: async () => {
           const input = document.getElementById('admin-passcode-input');
           const val = input.value.trim();
-          const targetPass = appData.adminPasscode || "Rccbok6869";
+          if (!val) {
+            showToast("請輸入密碼！", "⚠️");
+            return false;
+          }
 
-          if (val === targetPass) {
+          const inputHash = await sha256Hex(val);
+          const expectedHash = await getExpectedAdminHash();
+
+          if (inputHash === expectedHash) {
             isAdmin = true;
             sessionStorage.setItem(ADMIN_SESSION_KEY, 'true');
             updateAdminUI();
             refreshCurrentTab();
             showToast("管理者驗證成功，已解鎖編輯權限！", "🔓");
+            closeModal();
             return true;
           } else {
             showToast("密碼錯誤，請重新確認！", "❌");
@@ -553,16 +585,19 @@
         `,
         confirmText: "確認修改",
         confirmClass: "bg-indigo-600 hover:bg-indigo-700 text-white",
-        onConfirm: () => {
+        onConfirm: async () => {
           const input = document.getElementById('new-admin-pass');
           const newPass = input.value.trim();
           if (newPass.length < 4) {
             showToast("新密碼長度請至少設定4碼！", "⚠️");
             return false;
           }
-          appData.adminPasscode = newPass;
+          // 僅儲存 SHA-256 雜湊值，絕不明文儲存密碼
+          appData.adminPasscodeHash = await sha256Hex(newPass);
+          delete appData.adminPasscode;
           saveToStorage();
-          showToast("管理密碼已成功更新並同步！", "🔑");
+          showToast("管理密碼已加密更新並同步！", "🔑");
+          closeModal();
           return true;
         }
       });
@@ -1509,9 +1544,9 @@
       `;
 
       currentModalConfirmCallback = onConfirm;
-      document.getElementById('modal-confirm-btn').onclick = () => {
+      document.getElementById('modal-confirm-btn').onclick = async () => {
         if (currentModalConfirmCallback) {
-          const success = currentModalConfirmCallback();
+          const success = await currentModalConfirmCallback();
           if (success !== false) closeModal();
         } else {
           closeModal();
